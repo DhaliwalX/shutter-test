@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<title>Scan Light</title>
+<style>
+/* VOICE: quiet darkroom tool, gets out of the way of the light.
+   IDEA: a light table / backlight panel; the screen itself is the picture.
+   PICTURE: edge-to-edge light field, optional 3:2 film-gate mask.
+   COLOUR and TYPE: pure black controls, white light, one amber safelight accent; system UI type.
+   LAYOUT: floating control sheet at the bottom, hides completely while scanning. */
+:root{color-scheme:dark;--acc:#ffb340;--ink:#f2f2f2;--mut:#9a9a9a;--sheet:rgba(14,14,14,.94);dynamic-range-limit:no-limit}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#000;overflow:hidden;overscroll-behavior:none;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+body{font:16px/1.45 -apple-system,system-ui,"SF Pro Text",Roboto,sans-serif;color:var(--ink)}
+#stage{position:fixed;inset:0;background:#000}
+#sdr{position:absolute;inset:0;background:#fff}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;dynamic-range-limit:no-limit;pointer-events:none}
+#hdrv,#hdri{display:none}
+#hdri{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;dynamic-range-limit:no-limit;pointer-events:none}
+/* keep-alive video sits full size under the light: Chrome on Android only holds its
+   video wake lock for a visible, reasonably large playing video */
+#keep{z-index:0}#sdr,#hdrv,#hdri,#mask{z-index:1}
+.seg button{padding:0 6px}
+#stage.cmp #sdr{display:block!important;right:50%;background:#fff!important}
+#stage.cmp #hdrv,#stage.cmp #hdri{left:50%;width:50%;opacity:1!important}
+#stage.cmp::after{content:"";position:absolute;z-index:2;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#000}
+#mask{position:absolute;inset:0;display:none;pointer-events:none}
+#mask div{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 200vmax #000;border-radius:2px}
+#sheet{position:fixed;left:50%;bottom:0;transform:translateX(-50%);width:min(560px,100%);max-height:88dvh;overflow:auto;background:var(--sheet);
+  backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-radius:22px 22px 0 0;
+  padding:18px 18px calc(18px + env(safe-area-inset-bottom));transition:transform .25s ease,opacity .25s}
+#sheet.off{transform:translate(-50%,110%);opacity:0;pointer-events:none}
+h1{font-size:22px;line-height:1.1;margin:0 0 2px;font-weight:700}
+.sub{color:var(--mut);font-size:13px;margin:0 0 14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
+.lbl{font-size:13px;color:var(--mut);margin:12px 0 6px;display:flex;justify-content:space-between}
+button{font:inherit;font-size:15px;min-height:44px;padding:0 14px;border-radius:12px;border:1px solid #333;background:#1c1c1c;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:#000;border-color:var(--ink);font-weight:600}
+button.go{background:var(--acc);border-color:var(--acc);color:#000;font-weight:700;flex:1}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.seg{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:6px}
+input[type=range]{width:100%;height:44px;accent-color:var(--acc)}
+.stat{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--mut);margin-top:10px}
+.stat b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#555;margin-right:6px;vertical-align:1px}
+.dot.ok{background:#4cd964}.dot.warn{background:var(--acc)}
+details{margin-top:12px;font-size:14px;color:#cfcfcf}summary{cursor:pointer;min-height:36px;color:var(--ink)}
+details li{margin:4px 0}
+#hint{position:fixed;left:50%;top:calc(14px + env(safe-area-inset-top));transform:translateX(-50%);background:rgba(0,0,0,.8);color:#fff;
+  font-size:14px;padding:10px 14px;border-radius:12px;transition:opacity .4s;opacity:0;pointer-events:none;max-width:90vw;text-align:center}
+#corner{position:fixed;top:0;right:0;width:64px;height:64px}
+#dark{position:absolute;inset:0;z-index:3;background:#000;display:none}#stage.dark #dark{display:block}
+#bar{position:fixed;left:50%;bottom:calc(10px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:5;display:flex;gap:8px;align-items:center;
+  background:#000;border:1px solid #222;border-radius:16px;padding:6px;max-width:calc(100% - 16px);transition:opacity .15s}
+#bar[hidden]{display:none}#bar.busy{opacity:0;pointer-events:none}
+#bar button{min-height:48px;border-color:#2a2a2a;background:#111}
+#bar button{white-space:nowrap}#bar .go{min-width:100px;flex:none;background:var(--acc);border-color:var(--acc);color:#000}
+#bStat{font-size:12px;color:var(--mut);padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40vw}
+#bInfo{display:none}
+button:disabled{opacity:.4}
+.sub a{color:var(--acc)}
+.rgb{display:none}.rgb.on{display:block}
+@media (prefers-reduced-motion:reduce){#sheet,#hint{transition:none}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="keep" muted playsinline loop autoplay preload="auto" disableremoteplayback></video>
+  <div id="sdr"></div>
+  <video id="hdrv" muted playsinline loop autoplay preload="auto" disableremoteplayback></video>
+  <img id="hdri" alt="">
+  <div id="mask"><div id="gate"></div></div>
+  <div id="dark"></div>
+</div>
+<div id="corner" aria-hidden="true"></div>
+<div id="bar" hidden><button id="bMenu" aria-label="Show controls">☰</button><button id="bLight" aria-pressed="true">Light on</button><button id="bShoot" class="go">Shoot</button><span id="bStat">Ready</span><span id="bInfo"></span></div>
+<div id="hint"></div>
+
+<section id="sheet" aria-label="Light controls">
+  <h1>Scan light</h1>
+  <p class="sub">Backlight for camera-scanning 35mm that can fire a USB-connected camera. Tap the light to hide or show these controls. <a href="./">Shutter Tools</a></p>
+
+  <div class="row"><button class="go" id="start">Start light</button><button id="fs">Full screen</button></div>
+
+  <div class="lbl"><span>Camera over USB</span><b id="camState">Not connected</b></div>
+  <div id="camCtl">
+    <div class="row"><button id="camConn" class="go">Connect camera</button><button id="camTest" disabled>Test shot</button></div>
+    <div class="lbl"><span>Light between shots</span></div>
+    <div class="seg" id="lmode"><button data-l="shot" aria-pressed="true">Off (on only for the shot)</button><button data-l="on" aria-pressed="false">Stay on</button></div>
+    <div class="lbl"><span>Light-up time before the shutter fires</span><b id="pdv">800 ms</b></div>
+    <input type="range" id="pd" min="0" max="3000" step="100" value="800" aria-label="Light-up time before firing">
+    <div class="row"><button id="af" aria-pressed="false" style="flex:1">Autofocus: off</button></div>
+  </div>
+  <p class="sub" id="camMsg" style="margin:4px 0 6px">Plug the camera into this phone with a USB-C cable, then tap Connect camera.</p>
+
+  <div class="lbl"><span>Output</span><span id="modeNote">HDR boost</span></div>
+  <div class="seg" id="modes">
+    <button data-m="hlg" aria-pressed="true">HDR HLG</button>
+    <button data-m="pq" aria-pressed="false">HDR PQ</button>
+    <button data-m="img" aria-pressed="false">Ultra HDR</button>
+    <button data-m="sdr" aria-pressed="false">Standard</button>
+  </div>
+
+  <div class="lbl"><span>Brightness</span><b id="bv">100%</b></div>
+  <input type="range" id="bri" min="5" max="100" value="100" aria-label="Brightness">
+
+  <div id="colorBox">
+    <div class="lbl"><span>Colour (standard mode)</span><span id="cv">Neutral</span></div>
+    <div class="seg" id="cols">
+      <button data-c="255,255,255" aria-pressed="true">Neutral</button>
+      <button data-c="255,236,214" aria-pressed="false">Warm</button>
+      <button data-c="190,226,255" aria-pressed="false">Mask comp.</button>
+      <button data-c="rgb" aria-pressed="false">Custom</button>
+    </div>
+    <div class="rgb" id="rgbBox">
+      <div class="lbl"><span>Red</span><b id="rv">255</b></div><input type="range" id="r" min="0" max="255" value="255" aria-label="Red">
+      <div class="lbl"><span>Green</span><b id="gv">255</b></div><input type="range" id="g" min="0" max="255" value="255" aria-label="Green">
+      <div class="lbl"><span>Blue</span><b id="blv">255</b></div><input type="range" id="b" min="0" max="255" value="255" aria-label="Blue">
+    </div>
+  </div>
+
+  <div class="lbl"><span>Film gate mask (cuts flare)</span><span id="gv2">Off</span></div>
+  <div class="seg" id="gates">
+    <button data-g="off" aria-pressed="true">Off</button>
+    <button data-g="land" aria-pressed="false">3:2 wide</button>
+    <button data-g="port" aria-pressed="false">3:2 tall</button>
+  </div>
+  <div id="gateSize" style="display:none">
+    <div class="lbl"><span>Gate size</span><b id="sv">70%</b></div>
+    <input type="range" id="gsz" min="20" max="100" value="70" aria-label="Gate size">
+  </div>
+
+  <div class="row" style="margin-top:14px"><button id="cmp" aria-pressed="false" style="flex:1">Compare HDR vs standard</button><button id="lock" style="flex:1">Lock controls</button></div>
+  <p class="sub" id="cmpNote" style="display:none;margin:-4px 0 8px">Left half: standard white. Right half: the HDR mode selected above. If HDR works, the right half is clearly brighter. If they match, this browser or app isn’t showing HDR here.</p>
+
+  <div class="stat">
+    <span><i class="dot" id="wd"></i>Stay awake: <b id="ws">off</b></span>
+    <span>HDR: <b id="hs">—</b></span>
+    <span>On for <b id="tm">0:00</b></span>
+  </div>
+  <div class="stat"><span>Device: <b id="dev">—</b></span><span>Display: <b id="disp">—</b></span><span>Video: <b id="fmt">—</b></span></div>
+
+  <div id="tips">
+  <details id="tAndroid">
+    <summary>Best results on Android (Chrome)</summary>
+    <ul>
+      <li>Quick settings: brightness to max and Adaptive brightness off. Turn off Night Light / Eye comfort shield and Extra dim. On Samsung, set Screen mode to Natural so colours aren’t boosted.</li>
+      <li>Use Full screen: Chrome hides its bars and the system bars, and the light locks to the current orientation. Swipe from an edge or press Back to leave.</li>
+      <li>Open this page in Chrome itself, not inside the Claude app: the in-app viewer can’t show HDR, go full screen or keep the screen awake reliably.</li><li>Ultra HDR is Android’s own HDR photo format and needs Android 14+ with an HDR screen. Use Compare to check each HDR mode against standard white.</li>
+      <li>HDR video on Android can fall back to normal brightness when something is drawn over it. If dimming or the gate mask makes the HDR video drop, use Ultra HDR mode for those instead.</li>
+      <li>Battery saver can cap brightness and block stay-awake; turn it off while scanning. Keep the phone on a charger for long sessions.</li>
+      <li>Keep the film a few mm above the glass so the pixel grid stays out of focus, and lock the controls before laying film down. Double-tap the top-right corner to unlock.</li>
+    </ul>
+  </details>
+  <details>
+    <summary>Camera sync (Nikon over USB)</summary>
+    <ul>
+      <li>Works in Chrome on Android or on a computer. Open this page directly in Chrome, not inside another app.</li>
+      <li>Camera: set the USB mode to MTP/PTP, put a card in, and turn off Wi-Fi/Bluetooth connections to a phone, which can block USB control. Set focus to MF for scanning.</li>
+      <li>Phone: use a USB-C to USB-C data cable. If Android asks which app should open the camera, choose Chrome or dismiss it; don’t let Photos or Files take it.</li>
+      <li>Shoot turns the light on, waits the light-up time, fires the camera (saving to its card) and waits until the camera reports the shot is done. If the light was off between shots it goes off again.</li>
+      <li>In HDR modes the screen can take up to a second to reach full brightness, so keep the light-up time around 800–1200 ms, or choose Stay on.</li>
+      <li>The camera may draw power from the phone over the cable. If your camera has a USB power delivery setting, turn it off for long sessions.</li>
+      <li>A Bluetooth keyboard or a remote that acts as one can fire the camera with Space or Enter.</li>
+    </ul>
+  </details>
+  <details id="tIos">
+    <summary>Best results on iPhone</summary>
+    <ul>
+      <li>Control Centre: brightness to max. Settings › Display: turn off True Tone and Night Shift so colour stays fixed between rolls.</li>
+      <li>Open this page in Safari, not inside the Claude app, since the in-app viewer may not show HDR. HDR needs an iPhone with an HDR display (iPhone 12 and later). Use Compare to see whether each HDR mode is actually brighter than standard white.</li>
+      <li>For a true edge-to-edge light with no browser bars, open this page in Safari and use Share › Add to Home Screen, or use Full screen (plays the light as a native video).</li>
+      <li>Keep the film a few mm above the glass (a holder or diffuser) so the pixel grid stays out of focus.</li>
+      <li>Lock controls before laying film down, since the film can register as taps. Double-tap the top-right corner to unlock.</li>
+      <li>Low Power Mode can dim HDR and override stay-awake; turn it off while scanning.</li>
+    </ul>
+  </details>
+  </div>
+</section>
+
+<script>
+{
+const B64={hlgMp4:"AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAD1Btb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAH0AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAOenRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAH0AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAgAAAAIAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAB9AAAAQAAAEAAAAADfJtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAADwAAAB4AFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAA2dbWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAANXXN0YmwAAAoVc3RzZAAAAAAAAAABAAAKBWh2YzEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAgACAAEgAAABIAAAAAAAAAAEVTGF2YzYwLjMxLjEwMiBsaWJ4MjY1AAAAAAAAAAAAAAAY//8AAAluaHZjQwECIAAAAJAAAAAAAB7wAPz9+voAAA8EoAABABhAAQwB//8CIAAAAwCQAAADAAADAB6VmAmhAAEALEIBAQIgAAADAJAAAAMAAAMAHqAQICBNllZpJMrwFqEiQSCAAAADAIAAAA8EogABAAdEAcFytCJAJwABCPBOAQX//////////+ssot4JtRdH27tVpP5/wvxOeDI2NSAoYnVpbGQgMTk5KSAtIDMuNSsxLWYwYzEwMjJiNjpbTGludXhdW0dDQyAxMy4yLjBdWzY0IGJpdF0gMTBiaXQgLSBILjI2NS9IRVZDIGNvZGVjIC0gQ29weXJpZ2h0IDIwMTMtMjAxOCAoYykgTXVsdGljb3Jld2FyZSwgSW5jIC0gaHR0cDovL3gyNjUub3JnIC0gb3B0aW9uczogY3B1aWQ9MTExMTAzOSBmcmFtZS10aHJlYWRzPTEgbm8td3BwIG5vLXBtb2RlIG5vLXBtZSBuby1wc25yIG5vLXNzaW0gbG9nLWxldmVsPTAgYml0ZGVwdGg9MTAgaW5wdXQtY3NwPTEgZnBzPTMwLzEgaW5wdXQtcmVzPTEyOHgxMjggaW50ZXJsYWNlPTAgdG90YWwtZnJhbWVzPTAgbGV2ZWwtaWRjPTAgaGlnaC10aWVyPTEgdWhkLWJkPTAgcmVmPTIgbm8tYWxsb3ctbm9uLWNvbmZvcm1hbmNlIG5vLXJlcGVhdC1oZWFkZXJzIGFubmV4YiBuby1hdWQgbm8taHJkIGluZm8gaGFzaD0wIG5vLXRlbXBvcmFsLWxheWVycyBvcGVuLWdvcCBtaW4ta2V5aW50PTI1IGtleWludD0yNTAgZ29wLWxvb2thaGVhZD0wIGJmcmFtZXM9NCBiLWFkYXB0PTAgYi1weXJhbWlkIGJmcmFtZS1iaWFzPTAgcmMtbG9va2FoZWFkPTE1IGxvb2thaGVhZC1zbGljZXM9MCBzY2VuZWN1dD00MCBoaXN0LXNjZW5lY3V0PTAgcmFkbD0wIG5vLXNwbGljZSBuby1pbnRyYS1yZWZyZXNoIGN0dT02NCBtaW4tY3Utc2l6ZT04IG5vLXJlY3Qgbm8tYW1wIG1heC10dS1zaXplPTMyIHR1LWludGVyLWRlcHRoPTEgdHUtaW50cmEtZGVwdGg9MSBsaW1pdC10dT0wIHJkb3EtbGV2ZWw9MCBkeW5hbWljLXJkPTAuMDAgbm8tc3NpbS1yZCBzaWduaGlkZSBuby10c2tpcCBuci1pbnRyYT0wIG5yLWludGVyPTAgbm8tY29uc3RyYWluZWQtaW50cmEgc3Ryb25nLWludHJhLXNtb290aGluZyBtYXgtbWVyZ2U9MiBsaW1pdC1yZWZzPTMgbm8tbGltaXQtbW9kZXMgbWU9MSBzdWJtZT0xIG1lcmFuZ2U9NTcgdGVtcG9yYWwtbXZwIG5vLWZyYW1lLWR1cCBuby1obWUgd2VpZ2h0cCBuby13ZWlnaHRiIG5vLWFuYWx5emUtc3JjLXBpY3MgZGVibG9jaz0wOjAgc2FvIG5vLXNhby1ub24tZGVibG9jayByZD0yIHNlbGVjdGl2ZS1zYW89NCBlYXJseS1za2lwIHJza2lwIGZhc3QtaW50cmEgbm8tdHNraXAtZmFzdCBuby1jdS1sb3NzbGVzcyBuby1iLWludHJhIG5vLXNwbGl0cmQtc2tpcCByZHBlbmFsdHk9MCBwc3ktcmQ9Mi4wMCBwc3ktcmRvcT0wLjAwIG5vLXJkLXJlZmluZSBuby1sb3NzbGVzcyBjYnFwb2Zmcz0wIGNycXBvZmZzPTAgcmM9Y3JmIGNyZj0yOC4wIHFjb21wPTAuNjAgcXBzdGVwPTQgc3RhdHMtd3JpdGU9MCBzdGF0cy1yZWFkPTAgaXByYXRpbz0xLjQwIHBicmF0aW89MS4zMCBhcS1tb2RlPTIgYXEtc3RyZW5ndGg9MS4wMCBjdXRyZWUgem9uZS1jb3VudD0wIG5vLXN0cmljdC1jYnIgcWctc2l6ZT0zMiBuby1yYy1ncmFpbiBxcG1heD02OSBxcG1pbj0wIG5vLWNvbnN0LXZidiBzYXI9MSBvdmVyc2Nhbj0wIHZpZGVvZm9ybWF0PTUgcmFuZ2U9MCBjb2xvcnByaW09OSB0cmFuc2Zlcj0xOCBjb2xvcm1hdHJpeD05IGNocm9tYWxvYz0wIGRpc3BsYXktd2luZG93PTAgY2xsPTAsMCBtaW4tbHVtYT0wIG1heC1sdW1hPTEwMjMgbG9nMi1tYXgtcG9jLWxzYj04IHZ1aS10aW1pbmctaW5mbyB2dWktaHJkLWluZm8gc2xpY2VzPTEgbm8tb3B0LXFwLXBwcyBuby1vcHQtcmVmLWxpc3QtbGVuZ3RoLXBwcyBuby1tdWx0aS1wYXNzLW9wdC1ycHMgc2NlbmVjdXQtYmlhcz0wLjA1IGhpc3QtdGhyZXNob2xkPTAuMDMgbm8tb3B0LWN1LWRlbHRhLXFwIG5vLWFxLW1vdGlvbiBuby1oZHIxMCBuby1oZHIxMC1vcHQgbm8tZGhkcjEwLW9wdCBuby1pZHItcmVjb3Zlcnktc2VpIGFuYWx5c2lzLXJldXNlLWxldmVsPTAgYW5hbHlzaXMtc2F2ZS1yZXVzZS1sZXZlbD0wIGFuYWx5c2lzLWxvYWQtcmV1c2UtbGV2ZWw9MCBzY2FsZS1mYWN0b3I9MCByZWZpbmUtaW50cmE9MCByZWZpbmUtaW50ZXI9MCByZWZpbmUtbXY9MSByZWZpbmUtY3R1LWRpc3RvcnRpb249MCBuby1saW1pdC1zYW8gY3R1LWluZm89MCBuby1sb3dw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",pqMp4:"AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAD89tb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAH0AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAO+XRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAH0AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAgAAAAIAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAB9AAAAQAAAEAAAAADnFtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAADwAAAB4AFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAA4cbWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAAN3HN0YmwAAAqUc3RzZAAAAAAAAAABAAAKhGh2YzEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAgACAAEgAAABIAAAAAAAAAAEVTGF2YzYwLjMxLjEwMiBsaWJ4MjY1AAAAAAAAAAAAAAAY//8AAAntaHZjQwECIAAAAJAAAAAAAB7wAPz9+voAAA8EoAABABhAAQwB//8CIAAAAwCQAAADAAADAB6VmAmhAAEALEIBAQIgAAADAJAAAAMAAAMAHqAQICBNllZpJMrwFqEiASCAAAADAIAAAA8EogABAAdEAcFytCJAJwADAAlOAZAEA+gBkIAAHk4BiRgzwobEHUwLuITQPoA9E0BCAJiWgAAAAwABgAlETgEF////////////Pyyi3gm1F0fbu1Wk/n/C/E54MjY1IChidWlsZCAxOTkpIC0gMy41KzEtZjBjMTAyMmI2OltMaW51eF1bR0NDIDEzLjIuMF1bNjQgYml0XSAxMGJpdCAtIEguMjY1L0hFVkMgY29kZWMgLSBDb3B5cmlnaHQgMjAxMy0yMDE4IChjKSBNdWx0aWNvcmV3YXJlLCBJbmMgLSBodHRwOi8veDI2NS5vcmcgLSBvcHRpb25zOiBjcHVpZD0xMTExMDM5IGZyYW1lLXRocmVhZHM9MSBuby13cHAgbm8tcG1vZGUgbm8tcG1lIG5vLXBzbnIgbm8tc3NpbSBsb2ctbGV2ZWw9MCBiaXRkZXB0aD0xMCBpbnB1dC1jc3A9MSBmcHM9MzAvMSBpbnB1dC1yZXM9MTI4eDEyOCBpbnRlcmxhY2U9MCB0b3RhbC1mcmFtZXM9MCBsZXZlbC1pZGM9MCBoaWdoLXRpZXI9MSB1aGQtYmQ9MCByZWY9MiBuby1hbGxvdy1ub24tY29uZm9ybWFuY2UgcmVwZWF0LWhlYWRlcnMgYW5uZXhiIG5vLWF1ZCBuby1ocmQgaW5mbyBoYXNoPTAgbm8tdGVtcG9yYWwtbGF5ZXJzIG9wZW4tZ29wIG1pbi1rZXlpbnQ9MjUga2V5aW50PTI1MCBnb3AtbG9va2FoZWFkPTAgYmZyYW1lcz00IGItYWRhcHQ9MCBiLXB5cmFtaWQgYmZyYW1lLWJpYXM9MCByYy1sb29rYWhlYWQ9MTUgbG9va2FoZWFkLXNsaWNlcz0wIHNjZW5lY3V0PTQwIGhpc3Qtc2NlbmVjdXQ9MCByYWRsPTAgbm8tc3BsaWNlIG5vLWludHJhLXJlZnJlc2ggY3R1PTY0IG1pbi1jdS1zaXplPTggbm8tcmVjdCBuby1hbXAgbWF4LXR1LXNpemU9MzIgdHUtaW50ZXItZGVwdGg9MSB0dS1pbnRyYS1kZXB0aD0xIGxpbWl0LXR1PTAgcmRvcS1sZXZlbD0wIGR5bmFtaWMtcmQ9MC4wMCBuby1zc2ltLXJkIHNpZ25oaWRlIG5vLXRza2lwIG5yLWludHJhPTAgbnItaW50ZXI9MCBuby1jb25zdHJhaW5lZC1pbnRyYSBzdHJvbmctaW50cmEtc21vb3RoaW5nIG1heC1tZXJnZT0yIGxpbWl0LXJlZnM9MyBuby1saW1pdC1tb2RlcyBtZT0xIHN1Ym1lPTEgbWVyYW5nZT01NyB0ZW1wb3JhbC1tdnAgbm8tZnJhbWUtZHVwIG5vLWhtZSB3ZWlnaHRwIG5vLXdlaWdodGIgbm8tYW5hbHl6ZS1zcmMtcGljcyBkZWJsb2NrPTA6MCBzYW8gbm8tc2FvLW5vbi1kZWJsb2NrIHJkPTIgc2VsZWN0aXZlLXNhbz00IGVhcmx5LXNraXAgcnNraXAgZmFzdC1pbnRyYSBuby10c2tpcC1mYXN0IG5vLWN1LWxvc3NsZXNzIG5vLWItaW50cmEgbm8tc3BsaXRyZC1za2lwIHJkcGVuYWx0eT0wIHBzeS1yZD0yLjAwIHBzeS1yZG9xPTAuMDAgbm8tcmQtcmVmaW5lIG5vLWxvc3NsZXNzIGNicXBvZmZzPTAgY3JxcG9mZnM9MCByYz1jcmYgY3JmPTI4LjAgcWNvbXA9MC42MCBxcHN0ZXA9NCBzdGF0cy13cml0ZT0wIHN0YXRzLXJlYWQ9MCBpcHJhdGlvPTEuNDAgcGJyYXRpbz0xLjMwIGFxLW1vZGU9MiBhcS1zdHJlbmd0aD0xLjAwIGN1dHJlZSB6b25lLWNvdW50PTAgbm8tc3RyaWN0LWNiciBxZy1zaXplPTMyIG5vLXJjLWdyYWluIHFwbWF4PTY5IHFwbWluPTAgbm8tY29uc3QtdmJ2IHNhcj0xIG92ZXJzY2FuPTAgdmlkZW9mb3JtYXQ9NSByYW5nZT0wIGNvbG9ycHJpbT05IHRyYW5zZmVyPTE2IGNvbG9ybWF0cml4PTkgY2hyb21hbG9jPTAgZGlzcGxheS13aW5kb3c9MCBtYXN0ZXItZGlzcGxheT1HKDEzMjUwLDM0NTAwKUIoNzUwMCwzMDAwKVIoMzQwMDAsMTYwMDApV1AoMTU2MzUsMTY0NTApTCgxMDAwMDAwMCwxKSBjbGw9MTAwMCw0MDAgbWluLWx1bWE9MCBtYXgtbHVtYT0xMDIzIGxvZzItbWF4LXBvYy1sc2I9OCB2dWktdGltaW5nLWluZm8gdnVpLWhyZC1pbmZvIHNsaWNlcz0xIG5vLW9wdC1xcC1wcHMgbm8tb3B0LXJlZi1saXN0LWxlbmd0aC1wcHMgbm8tbXVsdGktcGFzcy1vcHQtcnBzIHNjZW5lY3V0LWJpYXM9MC4wNSBoaXN0LXRocmVzaG9sZD0wLjAzIG5vLW9wdC1jdS1kZWx0YS1xcCBuby1hcS1tb3Rpb24gaGRyMTAgbm8taGRyMTAtb3B0IG5vLWRoZHIxMC1vcHQgbm8taWRyLXJlY292ZXJ5LXNlaSBhbmFseXNpcy1yZXVzZS1sZXZlbD0wIGFuYWx5c2lzLXNhdmUtcmV1c2UtbGV2ZWw9MCBhbmFseXNpcy1sb2Fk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IGJpdGRlcHRoPTEwIGlucHV0LWNzcD0xIGZwcz0zMC8xIGlucHV0LXJlcz0xMjh4MTI4IGludGVybGFjZT0wIHRvdGFsLWZyYW1lcz0wIGxldmVsLWlkYz0wIGhpZ2gtdGllcj0xIHVoZC1iZD0wIHJlZj0yIG5vLWFsbG93LW5vbi1jb25mb3JtYW5jZSByZXBlYXQtaGVhZGVycyBhbm5leGIgbm8tYXVkIG5vLWhyZCBpbmZvIGhhc2g9MCBuby10ZW1wb3JhbC1sYXllcnMgb3Blbi1nb3AgbWluLWtleWludD0yNSBrZXlpbnQ9MjUwIGdvcC1sb29rYWhlYWQ9MCBiZnJhbWVzPTQgYi1hZGFwdD0wIGItcHlyYW1pZCBiZnJhbWUtYmlhcz0wIHJjLWxvb2thaGVhZD0xNSBsb29rYWhlYWQtc2xpY2VzPTAgc2NlbmVjdXQ9NDAgaGlzdC1zY2VuZWN1dD0wIHJhZGw9MCBuby1zcGxpY2Ugbm8taW50cmEtcmVmcmVzaCBjdHU9NjQgbWluLWN1LXNpemU9OCBuby1yZWN0IG5vLWFtcCBtYXgtdHUtc2l6ZT0zMiB0dS1pbnRlci1kZXB0aD0xIHR1LWludHJhLWRlcHRoPTEgbGltaXQtdHU9MCByZG9xLWxldmVsPTAgZHluYW1pYy1yZD0wLjAwIG5vLXNzaW0tcmQgc2lnbmhpZGUgbm8tdHNraXAgbnItaW50cmE9MCBuci1pbnRlcj0wIG5vLWNvbnN0cmFpbmVkLWludHJhIHN0cm9uZy1pbnRyYS1zbW9vdGhpbmcgbWF4LW1lcmdlPTIgbGltaXQtcmVmcz0zIG5vLWxpbWl0LW1vZGVzIG1lPTEgc3VibWU9MSBtZXJhbmdlPTU3IHRlbXBvcmFsLW12cCBuby1mcmFtZS1kdXAgbm8taG1lIHdlaWdodHAgbm8td2VpZ2h0YiBuby1hbmFseXplLXNyYy1waWNzIGRlYmxvY2s9MDowIHNhbyBuby1zYW8tbm9uLWRlYmxvY2sgcmQ9MiBzZWxlY3RpdmUtc2FvPTQgZWFybHktc2tpcCByc2tpcCBmYXN0LWludHJhIG5vLXRza2lwLWZhc3Qgbm8tY3UtbG9zc2xlc3Mgbm8tYi1pbnRyYSBuby1zcGxpdHJkLXNraXAgcmRwZW5hbHR5PTAgcHN5LXJkPTIuMDAgcHN5LXJkb3E9MC4wMCBuby1yZC1yZWZpbmUgbm8tbG9zc2xlc3MgY2JxcG9mZnM9MCBjcnFwb2Zmcz0wIHJjPWNyZiBjcmY9MjguMCBxY29tcD0wLjYwIHFwc3RlcD00IHN0YXRzLXdyaXRlPTAgc3RhdHMtcmVhZD0wIGlwcmF0aW89MS40MCBwYnJhdGlvPTEuMzAgYXEtbW9kZT0yIGFxLXN0cmVuZ3RoPTEuMDAgY3V0cmVlIHpvbmUtY291bnQ9MCBuby1zdHJpY3QtY2JyIHFnLXNpemU9MzIgbm8tcmMtZ3JhaW4gcXBtYXg9NjkgcXBtaW49MCBuby1jb25zdC12YnYgc2FyPTEgb3ZlcnNjYW49MCB2aWRlb2Zvcm1hdD01IHJhbmdlPTAgY29sb3JwcmltPTkgdHJhbnNmZXI9MTYgY29sb3JtYXRyaXg9OSBjaHJvbWFsb2M9MCBkaXNwbGF5LXdpbmRvdz0wIG1hc3Rlci1kaXNwbGF5PUcoMTMyNTAsMzQ1MDApQig3NTAwLDMwMDApUigzNDAwMCwxNjAwMClXUCgxNTYzNSwxNjQ1MClMKDEwMDAwMDAwLDEpIGNsbD0xMDAwLDQwMCBtaW4tbHVtYT0wIG1heC1sdW1hPTEwMjMgbG9nMi1tYXgtcG9jLWxzYj04IHZ1aS10aW1pbmctaW5mbyB2dWktaHJkLWluZm8gc2xpY2VzPTEgbm8tb3B0LXFwLXBwcyBuby1vcHQtcmVmLWxpc3QtbGVuZ3RoLXBwcyBuby1tdWx0aS1wYXNzLW9wdC1ycHMgc2NlbmVjdXQtYmlhcz0wLjA1IGhpc3QtdGhyZXNob2xkPTAuMDMgbm8tb3B0LWN1LWRlbHRhLXFwIG5vLWFxLW1vdGlvbiBoZHIxMCBuby1oZHIxMC1vcHQgbm8tZGhkcjEwLW9wdCBuby1pZHItcmVjb3Zlcnktc2VpIGFuYWx5c2lzLXJldXNlLWxldmVsPTAgYW5hbHlzaXMtc2F2ZS1yZXVzZS1sZXZlbD0wIGFuYWx5c2lzLWxvYWQtcmV1c2UtbGV2ZWw9MCBzY2FsZS1mYWN0b3I9MCByZWZpbmUtaW50cmE9MCByZWZpbmUtaW50ZXI9MCByZWZpbmUtbXY9MSByZWZpbmUtY3R1LWRpc3RvcnRpb249MCBuby1saW1pdC1zYW8gY3R1LWluZm89MCBuby1sb3dwYXNzLWRjdCByZWZpbmUtYW5hbHlzaXMtdHlwZT0wIGNvcHktcGljPTEgbWF4LWF1c2l6ZS1mYWN0b3I9MS4wIG5vLWR5bmFtaWMtcmVmaW5lIG5vLXNpbmdsZS1zZWkgbm8taGV2Yy1hcSBuby1zdnQgbm8tZmllbGQgcXAtYWRhcHRhdGlvbi1yYW5nZT0xLjAwIHNjZW5lY3V0LWF3YXJlLXFwPTBjb25mb3JtYW5jZS13aW5kb3ctb2Zmc2V0cyByaWdodD0wIGJvdHRvbT0wIGRlY29kZXItbWF4LXJhdGU9MCBuby12YnYtbGl2ZS1tdWx0aS1wYXNzgAAAABQoAa8IYPkrTvl/YF5V/0NTWEZBmQAAAAwCAdApS+EMIEH6oSgAAAAKAgHgZJ14IEmNUwAAAAsAAeAk9V+iQKaLwgAAAAsAAeBE11+iQKKLwgAAAAsAAeCGt/1CBTCLwgAAAA4CAdBQktX9RDAgQfqhKAAAAAwCAeECJ1dfUIEkjVMAAAAMAAHgxvVV9IkCmIvCAAAADAAB4ObVdfSJAoiLwgAAAAwAAeEiLdf1CBTAi8IAAAAPAgHQeLLV19RDAgQQ+qEoAAAADAIB4aInUtfUIEmNUwAAAAwAAeFm9VX0iQKYi8IAAAAMAAHhhtV19IkCiIvCAAAADAAB4cIt1/UIFMCLwgAAAA8CAdCgstXX1EMCBBD6oSgAAAAMAgHiQidS19QgS41TAAAADAAB4gb1VfSJAoiLwgAAAAwAAeIm1XX0iQKYi8IAAAAMAAHiYi3X9QgUwIvCAAAADwIB0Miy1dfUQwIEMPqhKAAAAAwCAeLiJ1LX1CBJjVMAAAAMAAHipvVV9IkCiIvCAAAADAAB4sbVdfSJApiLwgAAAAwAAeMCLdf1CBTAi8IAAAAPAgHQ8LLV19RDAgQw+qEoAAAADAIB44InUtfUIEuNUwAAAAwAAeNG9VX0iQKYi8IAAAAMAAHjZtV19IkCmIvCAAAADAAB46It1/UIFECLwgAAAA8CAdEYstXX1EMCBDD6oSgAAAAMAgHkIidS19QgSY1TAAAADAAB4+b1VfSJApiLwgAAAAwAAeQG1XX0iQKYi8IAAAAMAAHkQi3X9QgUQIvCAAAADwIB0UCy1dfUQwIEMPqhKAAAAAwCAeTCJ1LX1CBJjVMAAAAMAAHkhvVV9IkCiIvCAAAADAAB5KbVdfSJApiLwgAAAAwAAeTiLdf1CBRAi8IAAAAPAgHRaLLV19RDAgQw+qEoAAAADAIB5WInUtfUIEmNUwAAAAwAAeUm9VX0iQKIi8IAAAAMAAHlRtV19IkCmIvCAAAADAAB5YIt1/UIFECLwgAAAA8CAdGQstXX1EMCBDD6oSgAAAAMAgHmAidS19QgS41TAAAADAAB5cb1VfSJAoiLwgAAAAwAAeXm1XX0iQKIi8IAAAAMAAHmIi3X9QgUwIvCAAAADwIB0biy1dfUQwIEMPqhKAAAAAwCAeaiJ1LX1CBLjVMAAAAMAAHmZvVV9IkCiIvCAAAADAAB5obVdfSJAoiLwgAAAAwAAebCLdf1CBRAi8IAAAAPAgHR2LJV19RDAgQw+qEoAAAADAIB5yIlUtfUIEuNUwAAAAwAAecG9dfSJApgi8IAAAAMAAHnQi1X9QgUwIvC",hlgWebm:"GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAcOEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggExTbuMU6uEHFO7a1Osggb47AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMESJiECfQAAAAAAAFlSua9SuAQAAAAAAAEvXgQFzxYgW87Rbwx2xrpyBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhAH8oFXgnLCBgLqBgJqBAlWwkFW6gRJVsYEJVbuBCVW5gQESVMNnQIBzc6BjwIBnyJpFo4dFTkNPREVSRIeNTGF2ZjYwLjE2LjEwMHNz2mPAi2PFiBbztFvDHbGuZ8ilRaOHRU5DT0RFUkSHmExhdmM2MC4zMS4xMDIgbGlidnB4LXZwOWfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDIuMDAwMDAwMDAwAB9DtnVFO+eBAKOkgQAAgJJJg0JQA/gD+wAcEg4MJwAAGGAAAGc///8pQgJ3cK9go5SBACEAlgBAkpwATwAAA2AAAFoEgKOUgQBDAJYAQJKcAE2gAANgAABaBICjlIEAZACWAECSnABPAAADYAAAWgSAo5SBAIUAlgBAkpwATEAAA2AAAFoEgKOUgQCnAJYAQJKcAE8AAANgAABaBICjlIEAyACWAECSnABNoAADYAAAWgSAo5SBAOkAlgBAkpwATwAAA2AAAFoEgKOUgQELAJYAQJKcAEkAAANgAABaBICjlIEBLACWAECSnABPAAADYAAAWgSAo5SBAU0AlgDAkpwASQAAA2AAAFoEgKOUgQFvAJYAQJKcAE8AAANgAABaBICjlIEBkACWAECSnABMQAADYAAAWgSAo5SBAbEAlgBAkpwATwAAA2AAAFoEgKOUgQHTAJYAQJKcAE2gAANgAABaBICjlIEB9ACWAECSnABPAAADYAAAWgSAo5SBAhUAlgBAkpwASQAAA2AAAFoEgKOUgQI3AJYAQJKcAE8AAANgAABaBICjlIECWACWAECSnABNoAADYAAAWgSAo5SBAnkAlgBAkpwATwAAA2AAAFoEgKOUgQKbAJYAwJKcAEkAAANgAABaBICjlIECvACWAECSnABPAAADYAAAWgSAo5SBAt0AlgBAkpwATaAAA2AAAFoEgKOUgQL/AJYAQJKcAE8AAANgAABaBICjlIEDIACWAECSnABJAAADYAAAWgSAo5SBA0EAlgBAkpwATwAAA2AAAFoEgKOUgQNjAJYAQJKcAE2gAANgAABaBICjlIEDhACWAECSnABPAAADYAAAWgSAo5SBA6UAlgBAkpwATEAAA2AAAFoEgKOUgQPHAJYAQJKcAE8AAANgAABaBICjlIED6ACWAMCSnABJAAADYAAAWgSAo5SBBAkAlgBAkpwATwAAA2AAAFoEgKOUgQQrAJYAQJKcAEkAAANgAABaBICjlIEETACWAECSnABPAAADYAAAWgSAo5SBBG0AlgBAkpwATaAAA2AAAFoEgKOUgQSPAJYAQJKcAE8AAANgAABaBICjlIEEsACWAECSnABMQAADYAAAWgSAo5SBBNEAlgBAkpwATwAAA2AAAFoEgKOUgQTzAJYAQJKcAE2gAANgAABaBICjlIEFFACWAECSnABPAAADYAAAWgSAo5SBBTUAlgDAkpwASQAAA2AAAFoEgKOUgQVXAJYAQJKcAE8AAANgAABaBICjlIEFeACWAECSnABNoAADYAAAWgSAo5SBBZkAlgBAkpwATwAAA2AAAFoEgKOUgQW7AJYAQJKcAExAAANgAABaBICjlIEF3ACWAECSnABPAAADYAAAWgSAo5SBBf0AlgBAkpwATaAAA2AAAFoEgKOUgQYfAJYAQJKcAE8AAANgAABaBICjlIEGQACWAECSnABJAAADYAAAWgSAo5SBBmEAlgBAkpwATwAAA2AAAFoEgKOUgQaDAJYAwJKcAEkAAANgAABaBICjlIEGpACWAECSnABPAAADYAAAWgSAo5SBBsUAlgBAkpwATEAAA2AAAFoEgKOUgQbnAJYAQJKcAE8AAANgAABaBICjlIEHCACWAECSnABNoAADYAAAWgSAo5SBBykAlgBAkpwATwAAA2AAAFoEgKOUgQdLAJYAQJKcAEkAAANgAABaBICjlIEHbACWAECSnABPAAADYAAAWgSAo5SBB40AlgBAkpwATaAAA2AAAFoEgKOUgQevAJYAQJKcAE8AAANgAABaBIAcU7trkbuPs4EAt4r3gQHxggG38IED",pqWebm:"GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAcOEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggExTbuMU6uEHFO7a1Osggb47AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMESJiECfQAAAAAAAFlSua9SuAQAAAAAAAEvXgQFzxYivW7CJx0ppOZyBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhAH8oFXgnLCBgLqBgJqBAlWwkFW6gRBVsYEJVbuBCVW5gQESVMNnQIBzc6BjwIBnyJpFo4dFTkNPREVSRIeNTGF2ZjYwLjE2LjEwMHNz2mPAi2PFiK9bsInHSmk5Z8ilRaOHRU5DT0RFUkSHmExhdmM2MC4zMS4xMDIgbGlidnB4LXZwOWfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDIuMDAwMDAwMDAwAB9DtnVFO+eBAKOkgQAAgJJJg0JQA/gD+wAcEg4MJwAAGGAAAGc///8pQgJ3cK9go5SBACEAlgBAkpwATwAAA2AAAFoEgKOUgQBDAJYAQJKcAE2gAANgAABaBICjlIEAZACWAECSnABPAAADYAAAWgSAo5SBAIUAlgBAkpwATEAAA2AAAFoEgKOUgQCnAJYAQJKcAE8AAANgAABaBICjlIEAyACWAECSnABNoAADYAAAWgSAo5SBAOkAlgBAkpwATwAAA2AAAFoEgKOUgQELAJYAQJKcAEkAAANgAABaBICjlIEBLACWAECSnABPAAADYAAAWgSAo5SBAU0AlgDAkpwASQAAA2AAAFoEgKOUgQFvAJYAQJKcAE8AAANgAABaBICjlIEBkACWAECSnABMQAADYAAAWgSAo5SBAbEAlgBAkpwATwAAA2AAAFoEgKOUgQHTAJYAQJKcAE2gAANgAABaBICjlIEB9ACWAECSnABPAAADYAAAWgSAo5SBAhUAlgBAkpwASQAAA2AAAFoEgKOUgQI3AJYAQJKcAE8AAANgAABaBICjlIECWACWAECSnABNoAADYAAAWgSAo5SBAnkAlgBAkpwATwAAA2AAAFoEgKOUgQKbAJYAwJKcAEkAAANgAABaBICjlIECvACWAECSnABPAAADYAAAWgSAo5SBAt0AlgBAkpwATaAAA2AAAFoEgKOUgQL/AJYAQJKcAE8AAANgAABaBICjlIEDIACWAECSnABJAAADYAAAWgSAo5SBA0EAlgBAkpwATwAAA2AAAFoEgKOUgQNjAJYAQJKcAE2gAANgAABaBICjlIEDhACWAECSnABPAAADYAAAWgSAo5SBA6UAlgBAkpwATEAAA2AAAFoEgKOUgQPHAJYAQJKcAE8AAANgAABaBICjlIED6ACWAMCSnABJAAADYAAAWgSAo5SBBAkAlgBAkpwATwAAA2AAAFoEgKOUgQQrAJYAQJKcAEkAAANgAABaBICjlIEETACWAECSnABPAAADYAAAWgSAo5SBBG0AlgBAkpwATaAAA2AAAFoEgKOUgQSPAJYAQJKcAE8AAANgAABaBICjlIEEsACWAECSnABMQAADYAAAWgSAo5SBBNEAlgBAkpwATwAAA2AAAFoEgKOUgQTzAJYAQJKcAE2gAANgAABaBICjlIEFFACWAECSnABPAAADYAAAWgSAo5SBBTUAlgDAkpwASQAAA2AAAFoEgKOUgQVXAJYAQJKcAE8AAANgAABaBICjlIEFeACWAECSnABNoAADYAAAWgSAo5SBBZkAlgBAkpwATwAAA2AAAFoEgKOUgQW7AJYAQJKcAExAAANgAABaBICjlIEF3ACWAECSnABPAAADYAAAWgSAo5SBBf0AlgBAkpwATaAAA2AAAFoEgKOUgQYfAJYAQJKcAE8AAANgAABaBICjlIEGQACWAECSnABJAAADYAAAWgSAo5SBBmEAlgBAkpwATwAAA2AAAFoEgKOUgQaDAJYAwJKcAEkAAANgAABaBICjlIEGpACWAECSnABPAAADYAAAWgSAo5SBBsUAlgBAkpwATEAAA2AAAFoEgKOUgQbnAJYAQJKcAE8AAANgAABaBICjlIEHCACWAECSnABNoAADYAAAWgSAo5SBBykAlgBAkpwATwAAA2AAAFoEgKOUgQdLAJYAQJKcAEkAAANgAABaBICjlIEHbACWAECSnABPAAADYAAAWgSAo5SBB40AlgBAkpwATaAAA2AAAFoEgKOUgQevAJYAQJKcAE8AAANgAABaBIAcU7trkbuPs4EAt4r3gQHxggG38IED",sdr:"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",uhdr:"/9j/4QLJaHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wLwA8eDp4bXBtZXRhIHhtbG5zOng9ImFkb2JlOm5zOm1ldGEvIiB4OnhtcHRrPSJYTVAgQ29yZSA1LjUuMCI+PHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj48cmRmOkRlc2NyaXB0aW9uIHJkZjphYm91dD0iIiB4bWxuczpDb250YWluZXI9Imh0dHA6Ly9ucy5nb29nbGUuY29tL3Bob3Rvcy8xLjAvY29udGFpbmVyLyIgeG1sbnM6SXRlbT0iaHR0cDovL25zLmdvb2dsZS5jb20vcGhvdG9zLzEuMC9jb250YWluZXIvaXRlbS8iIHhtbG5zOmhkcmdtPSJodHRwOi8vbnMuYWRvYmUuY29tL2hkci1nYWluLW1hcC8xLjAvIiBoZHJnbTpWZXJzaW9uPSIxLjAiPjxDb250YWluZXI6RGlyZWN0b3J5PjxyZGY6U2VxPjxyZGY6bGkgcmRmOnBhcnNlVHlwZT0iUmVzb3VyY2UiPjxDb250YWluZXI6SXRlbSBJdGVtOlNlbWFudGljPSJQcmltYXJ5IiBJdGVtOk1pbWU9ImltYWdlL2pwZWciLz48L3JkZjpsaT48cmRmOmxpIHJkZjpwYXJzZVR5cGU9IlJlc291cmNlIj48Q29udGFpbmVyOkl0ZW0gSXRlbTpTZW1hbnRpYz0iR2Fpbk1hcCIgSXRlbTpNaW1lPSJpbWFnZS9qcGVnIiBJdGVtOkxlbmd0aD0iODQ5Ii8+PC9yZGY6bGk+PC9yZGY6U2VxPjwvQ29udGFpbmVyOkRpcmVjdG9yeT48L3JkZjpEZXNjcmlwdGlvbj48L3JkZjpSREY+PC94OnhtcG1ldGE+/+IAWE1QRgBNTQAqAAAACAADsAAABwAAAAQwMTAwsAEABAAAAAEAAAACsAIABwAAACAAAAAyAAAAAAADAAAAAAYIAAAAAAAAAAAAAAAAAAADUQAAAzMAAAAA/+AAEEpGSUYAAQEAAAEAAQAA/9sAQwACAQEBAQECAQEBAgICAgIEAwICAgIFBAQDBAYFBgYGBQYGBgcJCAYHCQcGBggLCAkKCgoKCgYICwwLCgwJCgoK/9sAQwECAgICAgIFAwMFCgcGBwoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoK/8AAEQgAQABAAwERAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/aAAwDAQACEQMRAD8A/fygAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgD/9n/2P/hAdNodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvADx4OnhtcG1ldGEgeG1sbnM6eD0iYWRvYmU6bnM6bWV0YS8iIHg6eG1wdGs9IlhNUCBDb3JlIDUuNS4wIj48cmRmOlJERiB4bWxuczpyZGY9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkvMDIvMjItcmRmLXN5bnRheC1ucyMiPjxyZGY6RGVzY3JpcHRpb24gcmRmOmFib3V0PSIiIHhtbG5zOmhkcmdtPSJodHRwOi8vbnMuYWRvYmUuY29tL2hkci1nYWluLW1hcC8xLjAvIiBoZHJnbTpWZXJzaW9uPSIxLjAiIGhkcmdtOkdhaW5NYXBNaW49IjAiIGhkcmdtOkdhaW5NYXBNYXg9IjMuMCIgaGRyZ206R2FtbWE9IjEiIGhkcmdtOk9mZnNldFNEUj0iMCIgaGRyZ206T2Zmc2V0SERSPSIwIiBoZHJnbTpIRFJDYXBhY2l0eU1pbj0iMCIgaGRyZ206SERSQ2FwYWNpdHlNYXg9IjMuMCIgaGRyZ206QmFzZVJlbmRpdGlvbklzSERSPSJGYWxzZSIvPjwvcmRmOlJERj48L3g6eG1wbWV0YT7/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/wAALCABAAEABAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/AP38ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooor/9k="};
+const MIME={hlgMp4:'video/mp4',pqMp4:'video/mp4',hlgWebm:'video/webm',pqWebm:'video/webm',sdr:'video/mp4',uhdr:'image/jpeg'};
+const $=id=>document.getElementById(id);
+const urls={};
+for(const k in B64){try{const bin=atob(B64[k]);const a=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i);urls[k]=URL.createObjectURL(new Blob([a],{type:MIME[k]}))}catch(e){urls[k]=`data:${MIME[k]};base64,`+B64[k]}}
+
+const ua=navigator.userAgent;
+const isAndroid=/Android/i.test(ua);
+const isApple=/iPhone|iPad|iPod|Macintosh/.test(ua)&&!isAndroid;
+const hv=$('hdrv'),hi=$('hdri'),kv=$('keep'),sdr=$('sdr'),sheet=$('sheet'),hint=$('hint');
+
+/* pick the HDR container per browser: HEVC for Safari, VP9 Profile 2 for Chrome/Android */
+const T=document.createElement('video');
+const can={
+  hevc:!!T.canPlayType('video/mp4; codecs="hvc1.2.4.L93.B0"'),
+  vp9hlg:!!T.canPlayType('video/webm; codecs="vp09.02.10.10.01.09.18.09.00"'),
+  vp9pq:!!T.canPlayType('video/webm; codecs="vp09.02.10.10.01.09.16.09.00"')
+};
+const pick=m=>{
+  const webm=m==='hlg'?can.vp9hlg:can.vp9pq;
+  if(isApple&&can.hevc)return {k:m+'Mp4',n:'HEVC'};
+  if(webm)return {k:m+'Webm',n:'VP9.2'};
+  if(can.hevc)return {k:m+'Mp4',n:'HEVC'};
+  return {k:m+'Webm',n:'VP9.2 (unconfirmed)'};
+};
+
+let st={mode:isAndroid?'img':'hlg',cmp:false,bri:100,col:'255,255,255',rgb:[255,255,255],gate:'off',gsz:70};
+try{Object.assign(st,JSON.parse(localStorage.getItem('fsl')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('fsl',JSON.stringify(st))}catch(e){}};
+let running=false,locked=false,t0=0,wl=null,hintT;
+const isVid=()=>st.mode==='hlg'||st.mode==='pq';
+
+const say=(m,ms=2600)=>{hint.textContent=m;hint.style.opacity=1;clearTimeout(hintT);hintT=setTimeout(()=>hint.style.opacity=0,ms)};
+const press=(box,attr,val)=>box.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset[attr]===val));
+
+kv.src=urls.sdr;hi.src=urls.uhdr;
+function setSrc(){if(!isVid())return;const p=pick(st.mode);if(hv.dataset.k!==p.k){hv.src=urls[p.k];hv.dataset.k=p.k;hv.load()}$('fmt').textContent=p.n}
+
+function render(){
+  const f=st.bri/100,vid=isVid(),img=st.mode==='img',hdr=st.mode!=='sdr';
+  setSrc();
+  hv.style.display=vid?'block':'none';hi.style.display=img?'block':'none';
+  hv.style.opacity=f;hi.style.opacity=f;
+  sdr.style.display=hdr?'none':'block';
+  const c=(st.col==='rgb'?st.rgb:st.col.split(',').map(Number)).map(v=>Math.round(v*f));
+  sdr.style.background=`rgb(${c})`;
+  sdr.style.background=`color(display-p3 ${c.map(v=>(v/255).toFixed(4)).join(' ')})`;
+  $('bv').textContent=st.bri+'%';
+  $('modeNote').textContent=!hdr?'Colour adjustable':(isAndroid&&vid&&(st.bri<100||st.gate!=='off'))?'Dim/mask may drop HDR here: try Ultra HDR':'HDR boost: white only';
+  if(!vid)$('fmt').textContent=img?'Ultra HDR JPEG':'—';
+  $('colorBox').style.opacity=hdr?.45:1;
+  press($('modes'),'m',st.mode);press($('cols'),'c',st.col);press($('gates'),'g',st.gate);
+  $('cv').textContent=$('cols').querySelector(`[data-c="${st.col}"]`)?.textContent||'';
+  $('rgbBox').classList.toggle('on',st.col==='rgb');
+  ['r','g','b'].forEach((k,i)=>{$(k).value=st.rgb[i]});$('rv').textContent=st.rgb[0];$('gv').textContent=st.rgb[1];$('blv').textContent=st.rgb[2];
+  const cmp=st.cmp&&hdr;$('stage').classList.toggle('cmp',cmp);
+  $('cmp').setAttribute('aria-pressed',cmp);$('cmpNote').style.display=st.cmp?'block':'none';
+  if(st.cmp&&!hdr)$('cmpNote').textContent='Pick an HDR mode above to compare it with standard white.';
+  else $('cmpNote').textContent='Left half: standard white. Right half: the HDR mode selected above. If HDR works, the right half is clearly brighter. If they match, this browser or app isn\u2019t showing HDR here.';
+  $('bri').value=st.bri;$('gsz').value=st.gsz;$('sv').textContent=st.gsz+'%';
+  const m=$('mask'),g=$('gate');
+  m.style.display=st.gate==='off'?'none':'block';$('gateSize').style.display=st.gate==='off'?'none':'block';
+  $('gv2').textContent=st.gate==='off'?'Off':st.gate==='land'?'3:2 wide':'3:2 tall';
+  if(st.gate!=='off'){const W=innerWidth,H=innerHeight,ar=st.gate==='land'?1.5:2/3,s=st.gsz/100;
+    let w=W*s,h=w/ar;if(h>H*s){h=H*s;w=h*ar}g.style.width=w+'px';g.style.height=h+'px'}
+  save();
+}
+
+async function wake(){
+  if(wl&&!wl.released){status();return}
+  try{if('wakeLock' in navigator){wl=await navigator.wakeLock.request('screen');wl.addEventListener('release',()=>{wl=null;status()})}}catch(e){wl=null}
+  status();
+}
+function status(){
+  const vid=!kv.paused||(isVid()&&!hv.paused);
+  const ok=!!wl||(running&&vid);
+  $('wd').className='dot '+(ok?'ok':running?'warn':'');
+  $('ws').textContent=wl?'wake lock on':(running&&vid)?'video keep-alive':running?'not confirmed':'off';
+  $('hs').textContent=st.mode==='sdr'?'off':st.mode==='img'?(hi.complete&&hi.naturalWidth?'image shown':'image not supported'):(!hv.paused?'playing':'waiting');
+  $('fs').textContent=(document.fullscreenElement||document.webkitFullscreenElement)?'Exit full screen':'Full screen';
+}
+async function play(){
+  for(const v of [kv,hv]){if(v===hv&&!isVid())continue;try{await v.play()}catch(e){}}
+  status();
+}
+
+async function start(){
+  running=true;t0=t0||Date.now();
+  await play();await wake();
+  $('start').textContent='Restart light';
+  hideSheet();say('Light on. Tap to show controls.');
+}
+function hideSheet(){sheet.classList.add('off')}
+function showSheet(){sheet.classList.remove('off')}
+
+async function lockOrientation(){
+  try{const o=screen.orientation;if(o&&o.lock)await o.lock(o.type.startsWith('portrait')?'portrait':'landscape')}catch(e){}
+}
+$('start').onclick=start;
+$('fs').onclick=async()=>{
+  const d=document,el=d.documentElement;
+  if(d.fullscreenElement||d.webkitFullscreenElement){try{(d.exitFullscreen||d.webkitExitFullscreen).call(d)}catch(e){}return}
+  /* request first, while still inside the tap, so the browser accepts it */
+  let ok=false;
+  try{
+    if(el.requestFullscreen){await el.requestFullscreen({navigationUI:'hide'});ok=true}
+    else if(el.webkitRequestFullscreen){el.webkitRequestFullscreen();ok=true}
+  }catch(e){}
+  if(ok){await lockOrientation();if(!running)await start();else{hideSheet();wake()}return}
+  if(isVid()&&hv.webkitEnterFullscreen){try{if(!running)await start();await hv.play();hv.webkitEnterFullscreen();return}catch(e){}}
+  if(!running)await start();
+  say(isAndroid?'Full screen was blocked here. Open the page in Chrome itself (⋮ › Open in Chrome) and try again.':'Full screen isn’t available here. In Safari, use Share › Add to Home Screen.',4200);
+};
+$('modes').onclick=e=>{const b=e.target.closest('button');if(!b)return;st.mode=b.dataset.m;render();if(running)play();status()};
+$('cols').onclick=e=>{const b=e.target.closest('button');if(!b)return;st.col=b.dataset.c;st.mode='sdr';render();status()};
+$('gates').onclick=e=>{const b=e.target.closest('button');if(!b)return;st.gate=b.dataset.g;render()};
+$('bri').oninput=e=>{st.bri=+e.target.value;render()};
+$('gsz').oninput=e=>{st.gsz=+e.target.value;render()};
+['r','g','b'].forEach((k,i)=>$(k).oninput=e=>{st.rgb[i]=+e.target.value;st.col='rgb';render()});
+$('cmp').onclick=()=>{st.cmp=!st.cmp;render();if(st.cmp&&!running)play()};
+$('lock').onclick=()=>{locked=true;if(!running)start();hideSheet();say('Locked. Double-tap the top-right corner to unlock.',3600)};
+
+$('stage').addEventListener('click',()=>{if(locked)return;if(!running){start();return}sheet.classList.contains('off')?showSheet():hideSheet()});
+let lastC=0;
+$('corner').addEventListener('click',e=>{e.stopPropagation();if(!locked){$('stage').click();return}
+  const n=Date.now();if(n-lastC<450){locked=false;showSheet();say('Unlocked')}lastC=n});
+
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&running){play();wake()}});
+for(const ev of ['fullscreenchange','webkitfullscreenchange'])document.addEventListener(ev,()=>{setTimeout(render,150);if(running){play();wake()}status()});
+addEventListener('resize',render);
+for(const v of [kv,hv]){v.addEventListener('playing',status);v.addEventListener('pause',()=>{if(running&&!document.hidden)setTimeout(play,300);status()})}
+hv.addEventListener('webkitendfullscreen',()=>{hv.play().catch(()=>{})});
+hi.addEventListener('load',status);hi.addEventListener('error',status);
+
+/* device + display info, and show the matching tips first */
+$('dev').textContent=isAndroid?'Android':isApple?'Apple':'Other';
+const mq=q=>window.matchMedia&&matchMedia(q).matches;
+$('disp').textContent=mq('(dynamic-range: high)')?'HDR capable':mq('(dynamic-range: standard)')?'SDR (or not reported)':'unknown';
+if(isAndroid){$('tAndroid').open=false}else{$('tips').appendChild($('tAndroid'))}
+
+setInterval(()=>{if(!running)return;const s=Math.floor((Date.now()-t0)/1000),h=Math.floor(s/3600),m=Math.floor(s/60)%60,ss=String(s%60).padStart(2,'0');
+  $('tm').textContent=h?`${h}:${String(m).padStart(2,'0')}:${ss}`:`${m}:${ss}`;
+  if(!wl&&kv.paused)play();if(!wl&&!document.hidden)wake();status()},1000);
+
+/* ---------- USB camera (PTP over WebUSB) ----------
+   Fires a USB-connected camera and keeps the light in step with it.
+   Nikon: InitiateCaptureRecInMedia (0x9207) saves to the card, then DeviceReady (0x90C8)
+   is polled until the shot is finished. Other PTP cameras: standard InitiateCapture (0x100E). */
+const OK=0x2001,BUSY=0x2019;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const PTP_ERR={0x2002:'general error',0x2005:'operation not supported',0x2009:'invalid object',0x200C:'card full',
+  0x200F:'access denied',0x2013:'card not available',0x2019:'camera busy',0x201E:'session already open',
+  0xA002:'couldn’t focus (set the lens or camera to MF)',0xA003:'camera busy',0xA00A:'battery low',0xA101:'no card or card error'};
+const errText=c=>(PTP_ERR[c]||'error')+' (0x'+c.toString(16).toUpperCase()+')';
+
+class PTPCam{
+  constructor(dev){this.dev=dev;this.tid=0;this.ops=new Set();this.model=dev.productName||'Camera';this.q=Promise.resolve()}
+  async open(){
+    const d=this.dev;
+    await d.open();
+    if(!d.configuration)await d.selectConfiguration(1);
+    let hit=null;
+    for(const itf of d.configuration.interfaces){for(const alt of itf.alternates){if(alt.interfaceClass===6){hit={itf,alt};break}}if(hit)break}
+    if(!hit)throw new Error('No PTP interface found. Set the camera’s USB mode to MTP/PTP.');
+    this.ifn=hit.itf.interfaceNumber;
+    await d.claimInterface(this.ifn);
+    if(hit.alt.alternateSetting)await d.selectAlternateInterface(this.ifn,hit.alt.alternateSetting);
+    for(const e of hit.alt.endpoints){
+      if(e.type==='bulk'&&e.direction==='out')this.out=e;
+      else if(e.type==='bulk'&&e.direction==='in')this.inp=e;
+    }
+    if(!this.out||!this.inp)throw new Error('Camera USB endpoints not found.');
+    let r=await this.tx(0x1002,[1]);
+    if(r.code===0x201E){await this.tx(0x1003);r=await this.tx(0x1002,[1])}
+    if(r.code!==OK)throw new Error('Couldn’t open a session: '+errText(r.code));
+    const info=await this.tx(0x1001);
+    if(info.code===OK&&info.data)this.parseInfo(info.data);
+  }
+  parseInfo(u8){
+    const p=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);let o=0;
+    const u16=()=>{const v=p.getUint16(o,true);o+=2;return v},u32=()=>{const v=p.getUint32(o,true);o+=4;return v};
+    const str=()=>{const n=p.getUint8(o);o+=1;let s='';for(let i=0;i<n;i++){const c=p.getUint16(o,true);o+=2;if(c)s+=String.fromCharCode(c)}return s};
+    const arr=()=>{const n=u32(),a=[];for(let i=0;i<n;i++)a.push(u16());return a};
+    try{u16();this.vendor=u32();u16();str();u16();this.ops=new Set(arr());arr();arr();arr();arr();this.make=str();this.model=str()||this.model}catch(e){}
+  }
+  /* one PTP transaction at a time */
+  tx(code,params=[]){const run=()=>this._tx(code,params);const p=this.q.then(run,run);this.q=p.catch(()=>{});return p}
+  async _tx(code,params){
+    const tid=code===0x1002?0:++this.tid,n=params.length,b=new DataView(new ArrayBuffer(12+4*n));
+    b.setUint32(0,12+4*n,true);b.setUint16(4,1,true);b.setUint16(6,code,true);b.setUint32(8,tid,true);
+    params.forEach((v,i)=>b.setUint32(12+4*i,v>>>0,true));
+    const w=await this.dev.transferOut(this.out.endpointNumber,b.buffer);
+    if(w.status!=='ok')throw new Error('USB write failed ('+w.status+')');
+    let data=null;
+    for(;;){
+      const c=await this.read();
+      if(c.type===2)data=c.payload;
+      else if(c.type===3)return {code:c.code,data};
+    }
+  }
+  async read(){
+    const ep=this.inp.endpointNumber,ps=this.inp.packetSize||512,CH=65536;
+    let r;
+    do{r=await this.dev.transferIn(ep,CH);
+      if(r.status==='stall'){await this.dev.clearHalt('in',ep);throw new Error('USB stall')}
+    }while(!r.data||r.data.byteLength===0); /* skip zero-length packets */
+    const parts=[new Uint8Array(r.data.buffer,r.data.byteOffset,r.data.byteLength)];
+    const len=new DataView(r.data.buffer,r.data.byteOffset).getUint32(0,true);
+    let got=parts[0].length;
+    while(got<len){
+      const want=Math.min(CH,Math.ceil((len-got)/ps)*ps),m=await this.dev.transferIn(ep,want);
+      if(!m.data||!m.data.byteLength)continue;
+      parts.push(new Uint8Array(m.data.buffer,m.data.byteOffset,m.data.byteLength));got+=m.data.byteLength;
+    }
+    let all=parts[0];
+    if(parts.length>1){all=new Uint8Array(got);let o=0;for(const x of parts){all.set(x,o);o+=x.length}}
+    const dv=new DataView(all.buffer,all.byteOffset,all.byteLength);
+    return {type:dv.getUint16(4,true),code:dv.getUint16(6,true),payload:all.subarray(12,len)};
+  }
+  get canShoot(){return this.ops.has(0x9207)||this.ops.has(0x100E)||this.ops.size===0}
+  async capture(af){
+    let r;
+    if(this.ops.has(0x9207))r=await this.tx(0x9207,[af?0xFFFFFFFE:0xFFFFFFFF,0]);
+    else r=await this.tx(0x100E,[0,0]);
+    if(r.code!==OK)throw new Error(errText(r.code));
+    const t0=performance.now();
+    if(this.ops.has(0x90C8)){
+      await sleep(30);
+      for(;;){
+        const d=await this.tx(0x90C8);
+        if(d.code===OK)break;
+        if(d.code!==BUSY&&d.code!==0xA003)throw new Error(errText(d.code));
+        if(performance.now()-t0>90000)throw new Error('Camera didn’t report the shot as finished');
+        await sleep(40);
+      }
+      if(this.ops.has(0x90C7))try{await this.tx(0x90C7)}catch(e){} /* drain Nikon event queue */
+    }else{
+      await sleep(st.post||1500); /* no completion signal: wait the set time */
+    }
+    return performance.now()-t0;
+  }
+  async close(){try{await this.tx(0x1003)}catch(e){}try{await this.dev.close()}catch(e){}}
+}
+
+let cam=null,busy=false,shots=0,lit=true;
+const hasUsb=!!(navigator.usb&&navigator.usb.requestDevice);
+st.lmode=st.lmode||'shot';st.pre=st.pre??800;st.af=!!st.af;st.post=st.post||1500;
+
+function setLit(v){lit=v;$('stage').classList.toggle('dark',!v);$('bLight').setAttribute('aria-pressed',v);$('bLight').textContent=v?'Light on':'Light off'}
+function camUi(msg){
+  $('camState').textContent=cam?cam.model:'Not connected';
+  $('camConn').textContent=cam?'Disconnect':'Connect camera';
+  $('camTest').disabled=!cam;
+  $('bar').hidden=!cam;
+  if(msg!==undefined)$('camMsg').textContent=msg;
+  press($('lmode'),'l',st.lmode);
+  $('pd').value=st.pre;$('pdv').textContent=st.pre+' ms';
+  $('af').setAttribute('aria-pressed',st.af);$('af').textContent=st.af?'Autofocus: on':'Autofocus: off';
+  $('bInfo').textContent=shots+(shots===1?' shot':' shots');
+}
+async function connect(dev){
+  const c=new PTPCam(dev);
+  try{await c.open();cam=c;
+    camUi(c.canShoot?'Connected. Use Shoot below, or press Space/Enter on a Bluetooth keyboard or remote.':'Connected, but this camera doesn’t list remote capture over USB.');
+    if(!running)start();setLit(st.lmode==='on');
+  }catch(e){try{await dev.close()}catch(_){}cam=null;camUi('Couldn’t connect: '+e.message);}
+}
+async function shoot(){
+  if(!cam||busy)return;
+  busy=true;$('bar').classList.add('busy');hideSheet();
+  const was=lit;setLit(true);
+  if(!running)await start();
+  if(!was&&st.pre)await sleep(st.pre); /* let the light (and HDR boost) come up before the shutter opens */
+  try{const ms=await cam.capture(st.af);shots++;$('bStat').textContent='Shot '+shots+' · '+(ms/1000).toFixed(1)+' s'}
+  catch(e){$('bStat').textContent=e.message;say('Camera: '+e.message,4000)}
+  if(st.lmode==='shot')setLit(false);
+  busy=false;$('bar').classList.remove('busy');camUi();
+}
+
+if(hasUsb){
+  $('camConn').onclick=async()=>{
+    if(cam){const c=cam;cam=null;await c.close();setLit(true);camUi('Disconnected.');return}
+    try{const dev=await navigator.usb.requestDevice({filters:[{classCode:6},{vendorId:0x04B0}]});camUi('Connecting…');await connect(dev)}
+    catch(e){if(e.name!=='NotFoundError')camUi(e.name==='SecurityError'?'USB access is blocked on this page. Open it directly in Chrome.':'Couldn’t connect: '+e.message)}
+  };
+  $('camTest').onclick=shoot;
+  $('bShoot').onclick=e=>{e.stopPropagation();shoot()};
+  $('bLight').onclick=e=>{e.stopPropagation();setLit(!lit)};
+  $('bMenu').onclick=e=>{e.stopPropagation();if(!locked)showSheet()};
+  $('lmode').onclick=e=>{const b=e.target.closest('button');if(!b)return;st.lmode=b.dataset.l;save();setLit(st.lmode==='on'||!cam);camUi()};
+  $('pd').oninput=e=>{st.pre=+e.target.value;save();camUi()};
+  $('af').onclick=()=>{st.af=!st.af;save();camUi()};
+  navigator.usb.addEventListener('disconnect',e=>{if(cam&&e.device===cam.dev){cam=null;setLit(true);camUi('Camera unplugged.')}});
+  navigator.usb.getDevices().then(ds=>{const d=ds.find(x=>x.vendorId===0x04B0)||ds[0];if(d)camUi('Your camera was used here before. Tap Connect camera to reconnect.')}).catch(()=>{});
+  addEventListener('keydown',e=>{
+    if(!cam||e.target.closest&&e.target.closest('input,button'))return;
+    if(e.code==='Space'||e.key==='Enter'||e.key==='AudioVolumeUp'||e.key==='AudioVolumeDown'){e.preventDefault();shoot()}
+  });
+  camUi();
+}else{
+  $('camCtl').hidden=true;
+  $('camMsg').textContent=isApple?'Camera sync needs Chrome on Android or a computer. Safari on iPhone and iPad can’t talk to USB devices.':'This browser can’t talk to USB devices. Open the page in Chrome.';
+}
+
+render();status();
+}
+</script>
+</body>
+</html>
